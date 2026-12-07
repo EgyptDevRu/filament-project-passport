@@ -2,9 +2,13 @@
 
 namespace EgyptDevRu\FilamentProjectPassport;
 
+use EgyptDevRu\FilamentProjectPassport\Commands\EnsureSpeedProbeCommand;
 use EgyptDevRu\FilamentProjectPassport\Commands\RefreshDependencyAuditCommand;
 use EgyptDevRu\FilamentProjectPassport\Commands\RefreshLicenseAuditCommand;
 use EgyptDevRu\FilamentProjectPassport\Commands\RefreshOpenSourceLicensesCommand;
+use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivityPingController;
+use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivitySpeedProbeController;
+use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\SpeedProbe;
 use EgyptDevRu\FilamentProjectPassport\Pages\DependencyAuditPage;
 use EgyptDevRu\FilamentProjectPassport\Pages\DocumentationPage;
 use EgyptDevRu\FilamentProjectPassport\Pages\LicenseAuditPage;
@@ -31,6 +35,7 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Route;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 use Throwable;
@@ -49,14 +54,21 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
         OpenSourceLicensesPage::class,
     ];
 
+    /**
+     * @var array<string, true>
+     */
+    protected static array $connectivityRoutesRegistered = [];
+
     public function configurePackage(Package $package): void
     {
         $package
             ->name('filament-project-passport')
             ->hasConfigFile()
             ->hasViews()
+            ->hasTranslations()
             ->hasRoutes('web')
             ->hasCommands([
+                EnsureSpeedProbeCommand::class,
                 RefreshDependencyAuditCommand::class,
                 RefreshLicenseAuditCommand::class,
                 RefreshOpenSourceLicensesCommand::class,
@@ -65,6 +77,10 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
 
     public function packageRegistered(): void
     {
+        // PHPUnit refreshes the app between tests without unloading this class;
+        // clear so panel routes are re-queued on each boot.
+        self::$connectivityRoutesRegistered = [];
+
         $this->app->singleton(LicenseApiClient::class);
         $this->app->singleton(DocumentationScanner::class);
         $this->app->singleton(ComposerLicenseAuditor::class);
@@ -78,6 +94,7 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
         if (class_exists(Panel::class)) {
             Panel::configureUsing(function (Panel $panel): void {
                 $panel->pages(self::PAGES);
+                $this->registerConnectivityOnPanel($panel);
             });
         }
 
@@ -102,6 +119,7 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
         $this->app->booted(static fn () => ShieldIntegration::register());
 
         $this->registerStyles();
+        $this->registerConnectivityAssets();
         $this->registerEnvironmentBadge();
         $this->registerEnvironmentWarning();
         $this->registerLtrMainContent();
@@ -265,6 +283,105 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
         }
     }
 
+    protected function registerConnectivityOnPanel(Panel $panel): void
+    {
+        if (! $this->connectivityFeatureAvailable()) {
+            return;
+        }
+
+        $panelId = $panel->getId();
+
+        if (isset(self::$connectivityRoutesRegistered[$panelId])) {
+            return;
+        }
+
+        self::$connectivityRoutesRegistered[$panelId] = true;
+
+        $panel->routes(function (): void {
+            // Guard again at route-load time so a partial/outdated install
+            // cannot take down the whole Filament panel with a 500.
+            if (! class_exists(ConnectivityPingController::class)) {
+                return;
+            }
+
+            Route::get('/connectivity/ping', ConnectivityPingController::class)
+                ->name('connectivity.ping');
+
+            if (! class_exists(ConnectivitySpeedProbeController::class) || ! class_exists(SpeedProbe::class)) {
+                return;
+            }
+
+            Route::get('/developer-support/speed-probe-{size}.bin', ConnectivitySpeedProbeController::class)
+                ->where('size', '512k|1m|custom')
+                ->name('connectivity.speed-probe');
+        });
+    }
+
+    protected function registerConnectivityAssets(): void
+    {
+        if (! $this->connectivityFeatureAvailable()) {
+            return;
+        }
+
+        if (! class_exists(FilamentView::class) || ! class_exists(PanelsRenderHook::class)) {
+            return;
+        }
+
+        $stylesheet = dirname(__DIR__).'/resources/dist/connectivity.css';
+
+        if (
+            is_file($stylesheet)
+            && defined(PanelsRenderHook::class.'::STYLES_AFTER')
+        ) {
+            FilamentView::registerRenderHook(
+                PanelsRenderHook::STYLES_AFTER,
+                function () use ($stylesheet): string {
+                    $css = file_get_contents($stylesheet);
+
+                    if ($css === false || $css === '') {
+                        return '';
+                    }
+
+                    return '<style data-filament-project-passport-connectivity="1">'.$css.'</style>';
+                },
+            );
+        }
+
+        if (defined(PanelsRenderHook::class.'::TOPBAR_START')) {
+            FilamentView::registerRenderHook(
+                PanelsRenderHook::TOPBAR_START,
+                fn (): string => view('filament-project-passport::components.connectivity.mount-desktop')->render(),
+            );
+        }
+
+        if (defined(PanelsRenderHook::class.'::USER_MENU_BEFORE')) {
+            FilamentView::registerRenderHook(
+                PanelsRenderHook::USER_MENU_BEFORE,
+                fn (): string => view('filament-project-passport::components.connectivity.mount-mobile')->render(),
+            );
+        } elseif (defined(PanelsRenderHook::class.'::GLOBAL_SEARCH_BEFORE')) {
+            FilamentView::registerRenderHook(
+                PanelsRenderHook::GLOBAL_SEARCH_BEFORE,
+                fn (): string => view('filament-project-passport::components.connectivity.mount-mobile')->render(),
+            );
+        }
+
+        $scriptsHook = null;
+
+        if (defined(PanelsRenderHook::class.'::SCRIPTS_AFTER')) {
+            $scriptsHook = PanelsRenderHook::SCRIPTS_AFTER;
+        } elseif (defined(PanelsRenderHook::class.'::BODY_END')) {
+            $scriptsHook = PanelsRenderHook::BODY_END;
+        }
+
+        if ($scriptsHook !== null) {
+            FilamentView::registerRenderHook(
+                $scriptsHook,
+                fn (): string => view('filament-project-passport::components.connectivity.scripts')->render(),
+            );
+        }
+    }
+
     protected function ensurePagesRegistered(Panel $panel): void
     {
         $pages = $panel->getPages();
@@ -284,5 +401,18 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
         if ($missing !== []) {
             $panel->pages($missing);
         }
+    }
+
+    /**
+     * Connectivity must be both configured and loadable. Host apps may keep
+     * published config while temporarily running an older Passport build.
+     */
+    protected function connectivityFeatureAvailable(): bool
+    {
+        if (! (bool) config('filament-project-passport.connectivity.enabled', false)) {
+            return false;
+        }
+
+        return class_exists(ConnectivityPingController::class);
     }
 }

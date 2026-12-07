@@ -268,7 +268,7 @@ it('accepts a unique APP_NAME for an otherwise official license', function () {
     ]);
 
     config()->set('app.url', 'https://app.test');
-    config()->set('app.name', 'RSL CRM');
+    config()->set('app.name', 'Acme Panel');
 
     $client = app(LicenseApiClient::class);
     $client->forgetCache();
@@ -641,7 +641,7 @@ it('denies page access when restricted and user is not an admin', function () {
     expect(PageAuthorizer::canAccess($user))->toBeFalse();
 });
 
-it('allows non-admin access outside production when restrict_non_production is not enabled', function () {
+it('denies non-admin access when only restricted_to_admins is true', function () {
     config()->set('filament-project-passport.authorization', [
         'restricted_to_admins' => true,
         'restrict_non_production' => false,
@@ -650,46 +650,39 @@ it('allows non-admin access outside production when restrict_non_production is n
         'permission' => null,
     ]);
 
-    expect(app()->isProduction())->toBeFalse();
-
     $user = makeAuthUser('user@example.com', isAdmin: false);
 
-    expect(PageAuthorizer::canAccess($user))->toBeTrue();
+    expect(PageAuthorizer::canAccess($user))->toBeFalse();
 });
 
-it('denies non-admin access in production even without restrict_non_production', function () {
+it('denies non-admin access when only restrict_non_production is true', function () {
     config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => true,
-        'restrict_non_production' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
-
-    app()->detectEnvironment(fn (): string => 'production');
-
-    $user = makeAuthUser('user@example.com', isAdmin: false);
-
-    expect(app()->isProduction())->toBeTrue()
-        ->and(PageAuthorizer::canAccess($user))->toBeFalse();
-});
-
-it('enforces admin restriction outside production when restrict_non_production is enabled', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => true,
+        'restricted_to_admins' => false,
         'restrict_non_production' => true,
         'allowed_emails' => [],
         'gate_name' => null,
         'permission' => null,
     ]);
 
-    expect(app()->isProduction())->toBeFalse();
-
     $admin = makeAuthUser('admin@example.com', isAdmin: true);
     $user = makeAuthUser('user@example.com', isAdmin: false);
 
     expect(PageAuthorizer::canAccess($admin))->toBeTrue()
         ->and(PageAuthorizer::canAccess($user))->toBeFalse();
+});
+
+it('allows non-admin access only when both admin restriction flags are false', function () {
+    config()->set('filament-project-passport.authorization', [
+        'restricted_to_admins' => false,
+        'restrict_non_production' => false,
+        'allowed_emails' => [],
+        'gate_name' => null,
+        'permission' => null,
+    ]);
+
+    $user = makeAuthUser('user@example.com', isAdmin: false);
+
+    expect(PageAuthorizer::canAccess($user))->toBeTrue();
 });
 
 it('allows page access for allow-listed emails', function () {

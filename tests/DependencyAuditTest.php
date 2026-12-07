@@ -8,10 +8,12 @@ use EgyptDevRu\FilamentProjectPassport\Support\NpmRuntime;
 use EgyptDevRu\FilamentProjectPassport\Support\PhpRuntimeStatus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\RateLimiter;
 
 afterEach(function () {
     NpmRuntime::fake(null);
     dependencyAuditCleanupNpmManifest();
+    RateLimiter::clear('filament-project-passport.dependency-audit.manual-refresh.guest');
 });
 
 function dependencyAuditSeedNpmManifest(): void
@@ -473,6 +475,29 @@ it('surfaces a completed error payload to the page via poll-style loadPageData',
         ->and($page->audit['error'])->toContain('git credentials')
         ->and($auditor->cachedPayload())->toBeNull()
         ->and($auditor->completedPayload()['error'])->toContain('git credentials');
+});
+
+it('throttles manual dependency audit refresh to once every five minutes', function () {
+    $composer = app(ComposerDependencyAuditor::class);
+    $npm = app(NpmDependencyAuditor::class);
+    $composer->forgetCache();
+    $npm->forgetCache();
+    $composer->clearRefreshRunning();
+    RateLimiter::clear('filament-project-passport.dependency-audit.manual-refresh.guest');
+
+    $page = app(DependencyAuditPage::class);
+    $page->mount();
+    $page->refreshDependencyAudit();
+
+    expect($page->scanning)->toBeTrue()
+        ->and($composer->isRefreshRunning())->toBeTrue();
+
+    $composer->clearRefreshRunning();
+    $page->refreshDependencyAudit();
+
+    // Second call within five minutes must not re-arm a new background refresh.
+    expect($composer->isRefreshRunning())->toBeFalse()
+        ->and(RateLimiter::tooManyAttempts('filament-project-passport.dependency-audit.manual-refresh.guest', 1))->toBeTrue();
 });
 
 it('stops scanning when the background worker dies without writing cache', function () {

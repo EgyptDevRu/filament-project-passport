@@ -16,6 +16,7 @@ Support status, documentation, and other studio-backed features only work when t
 - License Audit for Composer package commercial-license compatibility
 - Dependency Audit for outdated packages, security advisories, Laravel & Filament
 - Open Source Licenses page (linked from Support Status) with full LICENSE texts per package
+- **Connectivity** topbar chip: heartbeat availability, speed probe (~Mbps Good/Bad), offline state, and “Back online” banner (does **not** register a service worker, webmanifest, or offline page)
 
 ## Requirements
 
@@ -56,10 +57,48 @@ The most commonly environment-specific settings can be overridden with `.env` va
 | `.env` variable                                        | Config key                              | Default |
 |--------------------------------------------------------|-----------------------------------------|---------|
 | `FILAMENT_PROJECT_PASSPORT_RESTRICTED_TO_ADMINS`       | `authorization.restricted_to_admins`    | `true`  |
-| `FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION`    | `authorization.restrict_non_production` | `false` |
+| `FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION`    | `authorization.restrict_non_production` | `true`  |
 | `FILAMENT_PROJECT_PASSPORT_DOCS_ENABLED`               | `docs.enabled`                          | `true`  |
 | `FILAMENT_PROJECT_PASSPORT_DOCS_ALLOW_NON_PRODUCTION`  | `docs.allow_non_production`             | `false` |
 | `FILAMENT_PROJECT_PASSPORT_DEPENDENCY_AUDIT_USE_QUEUE` | `dependency_audit.use_queue`            | `true`  |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_ENABLED` | `connectivity.enabled` | `true` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_INTERVAL` | `connectivity.heartbeat_interval_seconds` | `15` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_TIMEOUT` | `connectivity.heartbeat_timeout_ms` | `4000` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_FAILURES` | `connectivity.heartbeat_failures_before_offline` | `1` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_GOOD_MBPS` | `connectivity.heartbeat_good_mbps_threshold` | `1` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_ENABLED` | `connectivity.speed_probe_enabled` | `true` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_BYTES` | `connectivity.speed_probe_bytes` | `1048576` (1 MiB; also `524288` = 512 KiB packaged; other sizes stream) |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_INTERVAL` | `connectivity.speed_probe_interval_seconds` | `120` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_TIMEOUT` | `connectivity.speed_probe_timeout_ms` | `60000` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_RESUME_DELAY` | `connectivity.speed_probe_resume_delay_ms` | `2500` |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_PATH` | `connectivity.speed_probe_public_path` | _(empty — e.g. `panel/speed-probe-1m.bin` → `/panel/...`)_ |
+| `FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_URL` | `connectivity.speed_probe_url` | _(empty — wins over path when set)_ |
+
+Connectivity also uses `connectivity.heartbeat_backoff_seconds` (default `[15, 30, 60]`, config-only).
+
+Optional **path behaviours** (config-only, empty by default) map panel URL segments to reconnect UX:
+
+| Config key | Behaviour |
+| ---------- | --------- |
+| `connectivity.path_behaviours.reload_on_reconnect` | Full page reload when back online (no “Back online” toast) |
+| `connectivity.path_behaviours.offline_modal` | Blocking offline modal instead of the status chip |
+
+Example:
+
+```php
+'path_behaviours' => [
+    'reload_on_reconnect' => ['live-board', 'schedule'],
+    'offline_modal' => ['live-board'],
+],
+```
+
+Speed probes ship inside the package (`speed-probe-512k.bin` = 524288 bytes, `speed-probe-1m.bin` = 1048576 bytes). **URL priority:** `speed_probe_url` → `speed_probe_public_path` (e.g. `panel/speed-probe-1m.bin`) → default panel route `{panel}/developer-support/speed-probe-{512k|1m|custom}.bin`. Custom `speed_probe_bytes` values are streamed (no host `public/` write). Maintainers can regenerate packaged binaries with:
+
+```bash
+php artisan filament-project-passport:ensure-speed-probe
+```
+
+Host apps can listen for `fi-pp-connectivity:offline` / `fi-pp-connectivity:online` (and the compatibility alias `pwa-back-online`) on `window`. Detect a Passport build that includes connectivity with `EgyptDevRu\FilamentProjectPassport\Support\Connectivity\Connectivity::isAvailable()`.
 
 For example, to preview documentation content locally without touching the committed config:
 
@@ -78,8 +117,8 @@ If you run `php artisan config:cache`, re-run it after changing any of these `.e
    - If `permission` is `null` and **Filament Shield** is installed, one custom permission `View:DeveloperSupport` (label `[Package] Developer Support`) is registered and checked **only after** it exists in Spatie's store (typically after `php artisan shield:generate`). The four Developer Support pages are excluded from Shield page discovery so they do not invent unused `View:StatusPage`-style keys.
    - If Shield is not installed, or the permission has not been generated yet, this step is skipped
 3. If `allowed_emails` is non-empty, only those emails may access
-4. If `restricted_to_admins` is `true`, only admin-like users (flags / roles) may access
-5. Otherwise, any authenticated Filament user may access
+4. If `restricted_to_admins` **or** `restrict_non_production` is `true` (both default `true`), only admin-like users (flags / roles) may access — in every environment
+5. Otherwise (both `false`), any authenticated Filament user may access
 
 Override the Shield key or UI label in the published config (`authorization.permission` / `authorization.permission_label`). After changing them, re-run `php artisan shield:generate` so the Role Resource stays in sync.
 

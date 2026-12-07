@@ -43,16 +43,13 @@ final class PageAuthorizer
             return in_array($email, $allowedEmails, true);
         }
 
-        if ((bool) ($config['restricted_to_admins'] ?? true)) {
-            $enforceOutsideProduction = (bool) ($config['restrict_non_production'] ?? false);
+        // Either flag enables admin-only access in every environment.
+        // Both must be false to allow any authenticated panel user.
+        $requireAdmin = (bool) ($config['restricted_to_admins'] ?? true)
+            || (bool) ($config['restrict_non_production'] ?? true);
 
-            if (app()->isProduction() || $enforceOutsideProduction) {
-                return self::looksLikeAdmin($user, $config);
-            }
-
-            // Non-production and not explicitly enforced: stay open so
-            // local/staging testing is not locked behind admin roles.
-            return true;
+        if ($requireAdmin) {
+            return self::looksLikeAdmin($user, $config);
         }
 
         return true;

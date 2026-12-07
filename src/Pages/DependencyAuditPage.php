@@ -11,6 +11,7 @@ use EgyptDevRu\FilamentProjectPassport\Support\CheckAge;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\RateLimiter;
 use Livewire\Attributes\Locked;
 
 class DependencyAuditPage extends Page
@@ -180,15 +181,36 @@ class DependencyAuditPage extends Page
     }
 
     /**
-     * Bust cache and re-run composer/npm outdated/audit in the background.
+     * Manual dependency audit refresh (keyboard shortcut; no UI button on this page).
+     * Clears a stuck running lock and re-dispatches Composer/NPM in the background.
+     * Throttled to once per five minutes so process spawning cannot be abused.
      */
     public function refreshDependencyAudit(): void
     {
+        $this->releaseSessionLockEarly();
+
+        $rateKey = $this->manualRefreshRateLimitKey();
+
+        if (RateLimiter::tooManyAttempts($rateKey, 1)) {
+            $seconds = RateLimiter::availableIn($rateKey);
+
+            Notification::make()
+                ->title('Refresh cooling down')
+                ->body('Manual dependency audit refresh is limited to once every 5 minutes. Try again in '.$seconds.'s.')
+                ->warning()
+                ->send();
+
+            return;
+        }
+
+        RateLimiter::hit($rateKey, 300);
+
         $composer = app(ComposerDependencyAuditor::class);
         $npm = app(NpmDependencyAuditor::class);
 
         $composer->forgetCache();
         $npm->forgetCache();
+        // Intentional: allow one forced restart per minute even if a prior job is stuck.
         $composer->clearRefreshRunning();
 
         $this->audit = $composer->placeholderPayload();
@@ -206,6 +228,13 @@ class DependencyAuditPage extends Page
             ->body($body)
             ->success()
             ->send();
+    }
+
+    private function manualRefreshRateLimitKey(): string
+    {
+        $userId = auth()->id();
+
+        return 'filament-project-passport.dependency-audit.manual-refresh.'.(is_scalar($userId) ? (string) $userId : 'guest');
     }
 
     /**

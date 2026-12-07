@@ -80,20 +80,24 @@ return [
     | 1. If `gate_name` is set and the gate is defined, that gate decides access.
     | 2. Spatie / Shield permission (see `permission` below).
     | 3. If `allowed_emails` is a non-empty array, only those emails may access.
-    | 4. If `restricted_to_admins` is true, only admin / super-admin style users
-    |    — enforced in production; see `restrict_non_production` below for
-    |    local/staging environments.
-    | 5. Otherwise, any authenticated Filament user may access the pages.
+    | 4. If `restricted_to_admins` OR `restrict_non_production` is true (both
+    |    default true), only admin / super-admin style users may access —
+    |    in every environment (production and non-production).
+    | 5. Otherwise (both false), any authenticated Filament user may access.
     |
     */
 
     'authorization' => [
 
         /*
-         * Default true: only admin / super-admin style users can open the
-         * Security Audit, Dependency Audit, License Audit, and Status pages.
-         * Set false only if every authenticated user of this panel should be
-         * trusted with that information — not recommended.
+         * Default true. When true, only admin / super-admin style users can
+         * open the Security Audit, Dependency Audit, License Audit, and
+         * Status pages — in every environment.
+         *
+         * Combined with `restrict_non_production` via OR: either flag being
+         * true keeps the pages admin-only. Set both to false only if every
+         * authenticated panel user should be trusted with that information
+         * — not recommended.
          *
          * Override per environment via .env (not committed):
          * FILAMENT_PROJECT_PASSPORT_RESTRICTED_TO_ADMINS=false
@@ -101,16 +105,18 @@ return [
         'restricted_to_admins' => env('FILAMENT_PROJECT_PASSPORT_RESTRICTED_TO_ADMINS', true),
 
         /*
-         * `restricted_to_admins` above is enforced in production
-         * (APP_ENV=production) only by default, so local/staging developers
-         * are not locked out of these pages behind admin roles while
-         * building. Set true to enforce the same admin-only restriction in
-         * every environment, not just production.
+         * Default true. Same admin-only effect as `restricted_to_admins`,
+         * also in every environment. Kept as a separate switch so hosts can
+         * flip one without the other; OR means one true flag is enough to
+         * lock non-admins out.
+         *
+         * To allow non-admin access everywhere, set both this and
+         * `restricted_to_admins` to false.
          *
          * Override per environment via .env (not committed):
-         * FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION=true
+         * FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION=false
          */
-        'restrict_non_production' => env('FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION', false),
+        'restrict_non_production' => env('FILAMENT_PROJECT_PASSPORT_RESTRICT_NON_PRODUCTION', true),
 
         /*
          * Optional allow-list of email addresses. When non-empty, only users
@@ -124,7 +130,7 @@ return [
 
         /*
          * Optional Laravel Gate name. When set and the gate exists, it takes
-         * precedence over restricted_to_admins / allowed_emails.
+         * precedence over allowed_emails / admin restrictions.
          *
          * Example: Gate::define('view-developer-wizard', fn ($user) => ...);
          */
@@ -154,11 +160,12 @@ return [
 
         /*
          * Extra role names accepted by the built-in "admin-like" heuristic
-         * used when `restricted_to_admins` is true (checked via `hasRole()`).
-         * The default names already covered are: super_admin, super-admin,
-         * admin, Administrator — filament-shield's default super-admin role
-         * name is included automatically. Add custom names for legacy or
-         * multi-guard installs with a differently named admin role.
+         * used when `restricted_to_admins` or `restrict_non_production` is
+         * true (checked via `hasRole()`). Defaults already covered:
+         * super_admin, super-admin, admin, Administrator — filament-shield's
+         * default super-admin role name is included automatically. Add custom
+         * names for legacy or multi-guard installs with a differently named
+         * admin role.
          *
          * @var list<string>
          */
@@ -252,6 +259,100 @@ return [
          * FILAMENT_PROJECT_PASSPORT_NPM_BINARY=/usr/local/lib/nodejs/node-v24.6.0/bin/npm
          */
         'npm_binary' => env('FILAMENT_PROJECT_PASSPORT_NPM_BINARY'),
+
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Connectivity (network quality chip)
+    |--------------------------------------------------------------------------
+    |
+    | Topbar heartbeat + speed probe for every Filament panel. Does not
+    | register a service worker, webmanifest, or offline page — host apps
+    | that need PWA caching keep those locally and may gate on this feature.
+    |
+    */
+
+    'connectivity' => [
+
+        /*
+         * Override per environment via .env:
+         * FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_ENABLED=false
+         */
+        'enabled' => (bool) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_ENABLED', true),
+
+        'heartbeat_interval_seconds' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_INTERVAL', 15),
+
+        'heartbeat_timeout_ms' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_TIMEOUT', 4000),
+
+        'heartbeat_failures_before_offline' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_HEARTBEAT_FAILURES', 1),
+
+        /*
+         * Throughput at or above this (Mbps) shows "Good"; below shows "Bad" while online.
+         */
+        'heartbeat_good_mbps_threshold' => (float) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_GOOD_MBPS', 1),
+
+        /*
+         * Exponential backoff (seconds) when the server is unreachable.
+         *
+         * @var list<int>
+         */
+        'heartbeat_backoff_seconds' => [15, 30, 60],
+
+        /*
+         * Packaged speed-probe binaries (ASCII header + random payload):
+         *   resources/assets/connectivity/speed-probe-512k.bin  → 524288 bytes (512 KiB)
+         *   resources/assets/connectivity/speed-probe-1m.bin    → 1048576 bytes (1 MiB)
+         *
+         * Header starts with:
+         *   Filament Project Passport Speed Probe File
+         *   Size: {N} bytes (...)
+         *
+         * speed_probe_bytes: expected download size (default 1048576).
+         *   Use 524288 or 1048576 to hit a packaged file; any other value in
+         *   4096..16777216 is streamed by the panel route (no host public/ write).
+         *
+         * URL resolution priority (first set wins):
+         *   1) speed_probe_url — absolute or root-relative CDN/static URL
+         *   2) speed_probe_public_path — site public path, e.g. panel/speed-probe-1m.bin
+         *      → served as /panel/speed-probe-1m.bin (host must provide the file)
+         *   3) default panel route {panel}/developer-support/speed-probe-{512k|1m|custom}.bin
+         */
+        'speed_probe_enabled' => (bool) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_ENABLED', true),
+
+        'speed_probe_bytes' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_BYTES', 1048576),
+
+        'speed_probe_interval_seconds' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_INTERVAL', 120),
+
+        'speed_probe_timeout_ms' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_TIMEOUT', 60000),
+
+        'speed_probe_resume_delay_ms' => (int) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_RESUME_DELAY', 2500),
+
+        'speed_probe_public_path' => env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_PATH'),
+
+        'speed_probe_url' => env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_URL'),
+
+        /*
+         * Optional panel URL segments that opt into reconnect behaviours.
+         * Leave empty to use the default chip + “Back online” banner everywhere.
+         *
+         * - reload_on_reconnect: full page reload when back online (no toast)
+         * - offline_modal: blocking offline modal instead of the status chip
+         *   (list the same segment under reload_on_reconnect when both are needed)
+         */
+        'path_behaviours' => [
+
+            /*
+             * @var list<string>
+             */
+            'reload_on_reconnect' => [],
+
+            /*
+             * @var list<string>
+             */
+            'offline_modal' => [],
+
+        ],
 
     ],
 
