@@ -61,6 +61,24 @@ function makeAuthUser(string $email = 'user@example.com', bool $isAdmin = false)
     };
 }
 
+/**
+ * Open panel access for non-admin users in docs/license navigation tests.
+ * Both flags must be false — PageAuthorizer ORs them, and a partial
+ * config()->set() array would otherwise leave restrict_non_production as true via ??.
+ *
+ * @return array{restricted_to_admins: false, restrict_non_production: false, allowed_emails: list<string>, gate_name: null, permission: null}
+ */
+function openAuthorizationConfig(): array
+{
+    return [
+        'restricted_to_admins' => false,
+        'restrict_non_production' => false,
+        'allowed_emails' => [],
+        'gate_name' => null,
+        'permission' => null,
+    ];
+}
+
 it('resolves the license endpoint outside of config', function () {
     $client = new LicenseApiClient;
     $reflection = new ReflectionClass($client);
@@ -413,12 +431,7 @@ it('builds a nested navigation tree for subfolders', function () {
 });
 
 it('hides documentation when the license is unofficial', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
@@ -437,12 +450,7 @@ it('hides documentation when the license is unofficial', function () {
 });
 
 it('does not call the license API while resolving documentation navigation', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
@@ -465,12 +473,7 @@ it('does not call the license API while resolving documentation navigation', fun
 });
 
 it('keeps documentation navigation visible while license status is undefined', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
@@ -489,12 +492,7 @@ it('keeps documentation navigation visible while license status is undefined', f
 });
 
 it('shows documentation navigation from cache without a second API call', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
@@ -518,12 +516,7 @@ it('shows documentation navigation from cache without a second API call', functi
 });
 
 it('shows documentation when the license is official', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
@@ -541,12 +534,7 @@ it('shows documentation when the license is official', function () {
 });
 
 it('keeps documentation available when domain is verified but warranties expired', function () {
-    config()->set('filament-project-passport.authorization', [
-        'restricted_to_admins' => false,
-        'allowed_emails' => [],
-        'gate_name' => null,
-        'permission' => null,
-    ]);
+    config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
     $user = makeAuthUser('user@example.com');
