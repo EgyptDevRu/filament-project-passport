@@ -8,6 +8,7 @@ use EgyptDevRu\FilamentProjectPassport\Commands\RefreshLicenseAuditCommand;
 use EgyptDevRu\FilamentProjectPassport\Commands\RefreshOpenSourceLicensesCommand;
 use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivityPingController;
 use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivitySpeedProbeController;
+use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\ConnectivityThrottle;
 use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\SpeedProbe;
 use EgyptDevRu\FilamentProjectPassport\Pages\DependencyAuditPage;
 use EgyptDevRu\FilamentProjectPassport\Pages\DocumentationPage;
@@ -117,6 +118,8 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
     {
         ShieldIntegration::register();
         $this->app->booted(static fn () => ShieldIntegration::register());
+
+        ConnectivityThrottle::register();
 
         $this->registerStyles();
         $this->registerConnectivityAssets();
@@ -297,22 +300,26 @@ class FilamentProjectPassportServiceProvider extends PackageServiceProvider
 
         self::$connectivityRoutesRegistered[$panelId] = true;
 
-        $panel->routes(function (): void {
-            // Guard again at route-load time so a partial/outdated install
-            // cannot take down the whole Filament panel with a 500.
+        // Ping is session-backed (authenticated panel group) and throttled.
+        $panel->authenticatedRoutes(function (): void {
             if (! class_exists(ConnectivityPingController::class)) {
                 return;
             }
 
             Route::get('/connectivity/ping', ConnectivityPingController::class)
+                ->middleware('throttle:'.ConnectivityThrottle::PING)
                 ->name('connectivity.ping');
+        });
 
+        // Speed probe stays public so edge caches can HIT packaged binaries.
+        $panel->routes(function (): void {
             if (! class_exists(ConnectivitySpeedProbeController::class) || ! class_exists(SpeedProbe::class)) {
                 return;
             }
 
             Route::get('/developer-support/speed-probe-{size}.bin', ConnectivitySpeedProbeController::class)
                 ->where('size', '512k|1m|custom')
+                ->middleware('throttle:'.ConnectivityThrottle::SPEED_PROBE)
                 ->name('connectivity.speed-probe');
         });
     }

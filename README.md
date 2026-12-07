@@ -92,7 +92,17 @@ Example:
 ],
 ```
 
-Speed probes ship inside the package (`speed-probe-512k.bin` = 524288 bytes, `speed-probe-1m.bin` = 1048576 bytes). **URL priority:** `speed_probe_url` → `speed_probe_public_path` (e.g. `panel/speed-probe-1m.bin`) → default panel route `{panel}/developer-support/speed-probe-{512k|1m|custom}.bin`. Custom `speed_probe_bytes` values are streamed (no host `public/` write). Maintainers can regenerate packaged binaries with:
+**Heartbeat ping** (`{panel}/connectivity/ping`) requires an authenticated Filament panel session and is rate-limited per user (60/min; not shared by office CGNAT IP). Do not edge-cache the ping URL.
+
+Speed probes ship inside the package (`speed-probe-512k.bin` = 524288 bytes, `speed-probe-1m.bin` = 1048576 bytes). **URL priority:** `speed_probe_url` → `speed_probe_public_path` (e.g. `panel/speed-probe-1m.bin`) → default panel route `{panel}/developer-support/speed-probe-{512k|1m|custom}.bin`. Custom `speed_probe_bytes` values are streamed (no host `public/` write). Packaged probe responses are public and edge-cacheable (`Cache-Control: public, max-age=86400, immutable`); the browser still uses `fetch` `cache: 'no-store'` for measurement. The probe route is public and rate-limited per user/session (12/min; falls back to IP only when anonymous).
+
+**Edge Cache Rule (Cloudflare or similar):**
+
+- Default: cache `{panel}/developer-support/speed-probe-512k.bin` and `…/speed-probe-1m.bin` (or `*/developer-support/speed-probe-*.bin`, excluding `-custom`).
+- Custom: if `speed_probe_url` or `speed_probe_public_path` is set, point the Cache Rule at **that** hostname/path instead (host must serve a stable file with cacheable headers).
+- Do not cache `…/speed-probe-custom.bin` or the ping URL.
+
+Maintainers can regenerate packaged binaries with:
 
 ```bash
 php artisan filament-project-passport:ensure-speed-probe

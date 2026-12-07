@@ -13,31 +13,24 @@ class ConnectivitySpeedProbeController
         abort_unless((bool) config('filament-project-passport.connectivity.enabled'), 404);
         abort_unless((bool) config('filament-project-passport.connectivity.speed_probe_enabled', true), 404);
 
-        $configuredBytes = SpeedProbe::byteLength();
-
         if ($size === '512k' || $size === '1m') {
-            $packagedBytes = array_search($size, SpeedProbe::PACKAGED_BYTES, true);
-            abort_unless(is_int($packagedBytes), 404);
-
-            // Only serve a packaged file when config asks for that preset (or custom route hit directly).
-            $bytes = $configuredBytes === $packagedBytes ? $configuredBytes : $packagedBytes;
+            // Serve packaged file even when hit directly; size key selects the asset.
             $path = SpeedProbe::packagePathForKey($size);
 
             abort_unless(is_file($path), 404);
 
+            // Edge-cacheable: browser fetch still uses cache: 'no-store' for measurement.
             return response()
                 ->file($path, [
                     'Content-Type' => 'application/octet-stream',
-                    'Content-Length' => (string) filesize($path),
-                    'Cache-Control' => 'private, no-store, no-cache, must-revalidate',
-                    'Pragma' => 'no-cache',
+                    'Cache-Control' => 'public, max-age=86400, immutable',
                     'X-Content-Type-Options' => 'nosniff',
                 ]);
         }
 
         abort_unless($size === 'custom', 404);
 
-        $bytes = $configuredBytes;
+        $bytes = SpeedProbe::byteLength();
         $header = SpeedProbe::headerPrefix($bytes);
         $remaining = $bytes - strlen($header);
 

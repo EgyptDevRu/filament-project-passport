@@ -1,11 +1,16 @@
 <?php
 
+use EgyptDevRu\FilamentProjectPassport\FilamentProjectPassportServiceProvider;
 use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivityPingController;
 use EgyptDevRu\FilamentProjectPassport\Http\Controllers\ConnectivitySpeedProbeController;
 use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\Connectivity;
+use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\ConnectivityThrottle;
 use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\PathBehaviours;
 use EgyptDevRu\FilamentProjectPassport\Support\Connectivity\SpeedProbe;
+use Filament\Panel;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 it('exposes the connectivity availability API', function () {
@@ -108,23 +113,27 @@ it('aborts the heartbeat when connectivity is disabled', function () {
     expect(fn () => $controller())->toThrow(HttpException::class);
 });
 
-it('serves the packaged speed probe binary for a valid size', function () {
+it('serves the packaged speed probe binary with edge-cacheable headers', function () {
     config(['filament-project-passport.connectivity.speed_probe_bytes' => 1048576]);
 
     $controller = app(ConnectivitySpeedProbeController::class);
     $response = $controller('1m');
+    $cacheControl = (string) $response->headers->get('Cache-Control');
 
     expect($response->getStatusCode())->toBe(200)
         ->and($response->headers->get('Content-Type'))->toStartWith('application/octet-stream')
-        ->and($response->headers->get('Cache-Control'))->toContain('no-store')
-        ->and($response->getFile()->getSize())->toBe(SpeedProbe::byteLength());
+        ->and($cacheControl)->toContain('public')
+        ->and($cacheControl)->toContain('max-age=86400')
+        ->and($cacheControl)->not->toContain('no-store')
+        ->and($response->headers->get('Pragma'))->toBeNull()
+        ->and($response->getFile()->getSize())->toBe(1048576);
 
     $stream = $response->getFile()->openFile();
-    $header = SpeedProbe::headerPrefix(SpeedProbe::byteLength());
+    $header = SpeedProbe::headerPrefix(1048576);
     expect($stream->fread(strlen($header)))->toBe($header);
 });
 
-it('streams a custom speed probe size without writing public files', function () {
+it('streams a custom speed probe size with no-store and without writing public files', function () {
     config(['filament-project-passport.connectivity.speed_probe_bytes' => 8192]);
 
     $publicProbe = public_path('panel/custom-probe.bin');
@@ -143,6 +152,7 @@ it('streams a custom speed probe size without writing public files', function ()
     expect($response->getStatusCode())->toBe(200)
         ->and(strlen($body))->toBe(8192)
         ->and(str_starts_with($body, SpeedProbe::TITLE."\n"))->toBeTrue()
+        ->and((string) $response->headers->get('Cache-Control'))->toContain('no-store')
         ->and(is_file($publicProbe))->toBeFalse();
 });
 
@@ -300,4 +310,91 @@ it('regenerates packaged speed probes via ensureExists', function () {
     } finally {
         File::put($path, $original);
     }
+});
+
+it('registers ping on authenticatedRoutes and probe on public routes with throttle', function () {
+    config(['filament-project-passport.connectivity.enabled' => true]);
+
+    $authClosures = [];
+    $publicClosures = [];
+
+    $panel = Mockery::mock(Panel::class);
+    $panel->shouldReceive('getId')->andReturn('passport-test');
+    $panel->shouldReceive('authenticatedRoutes')->once()->andReturnUsing(function ($closure) use (&$authClosures, $panel) {
+        $authClosures[] = $closure;
+
+        return $panel;
+    });
+    $panel->shouldReceive('routes')->once()->andReturnUsing(function ($closure) use (&$publicClosures, $panel) {
+        $publicClosures[] = $closure;
+
+        return $panel;
+    });
+
+    $provider = app()->getProvider(FilamentProjectPassportServiceProvider::class);
+    $reflection = new ReflectionClass($provider); // @phpstan-ignore-line
+
+    $registered = $reflection->getProperty('connectivityRoutesRegistered');
+    $registered->setAccessible(true);
+    $registered->setValue(null, []);
+
+    $method = $reflection->getMethod('registerConnectivityOnPanel');
+    $method->setAccessible(true);
+    $method->invoke($provider, $panel);
+
+    expect($authClosures)->toHaveCount(1)
+        ->and($publicClosures)->toHaveCount(1);
+
+    Route::middleware('web')
+        ->prefix('admin')
+        ->name('filament.passport-test.')
+        ->group(function () use ($authClosures, $publicClosures): void {
+            foreach ($authClosures as $closure) {
+                $closure();
+            }
+
+            foreach ($publicClosures as $closure) {
+                $closure();
+            }
+        });
+
+    $ping = collect(Route::getRoutes())->first(
+        static fn ($route): bool => str_ends_with($route->uri(), 'connectivity/ping'),
+    );
+    $probe = collect(Route::getRoutes())->first(
+        static fn ($route): bool => str_contains($route->uri(), 'developer-support/speed-probe-{size}.bin'),
+    );
+
+    expect($ping)->not->toBeNull()
+        ->and($ping->gatherMiddleware())->toContain('throttle:'.ConnectivityThrottle::PING)
+        ->and($probe)->not->toBeNull()
+        ->and($probe->gatherMiddleware())->toContain('throttle:'.ConnectivityThrottle::SPEED_PROBE);
+});
+
+it('keys connectivity throttle by user identity so shared office IPs do not collide', function () {
+    $requestA = Request::create('/admin/connectivity/ping', 'GET', server: ['REMOTE_ADDR' => '203.0.113.10']);
+    $requestA->setUserResolver(static fn () => new class
+    {
+        public function getAuthIdentifier(): int
+        {
+            return 11;
+        }
+    });
+
+    $requestB = Request::create('/admin/connectivity/ping', 'GET', server: ['REMOTE_ADDR' => '203.0.113.10']);
+    $requestB->setUserResolver(static fn () => new class
+    {
+        public function getAuthIdentifier(): int
+        {
+            return 22;
+        }
+    });
+
+    $guest = Request::create('/admin/connectivity/ping', 'GET', server: ['REMOTE_ADDR' => '203.0.113.10']);
+
+    expect(ConnectivityThrottle::key($requestA, 'ping'))
+        ->toBe('ping:user:web:11')
+        ->and(ConnectivityThrottle::key($requestB, 'ping'))->toBe('ping:user:web:22')
+        ->and(ConnectivityThrottle::key($requestA, 'ping'))->not->toBe(ConnectivityThrottle::key($requestB, 'ping'))
+        ->and(ConnectivityThrottle::key($guest, 'ping'))->toBe('ping:ip:203.0.113.10');
 });

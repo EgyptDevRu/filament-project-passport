@@ -317,6 +317,15 @@ return [
          *   2) speed_probe_public_path — site public path, e.g. panel/speed-probe-1m.bin
          *      → served as /panel/speed-probe-1m.bin (host must provide the file)
          *   3) default panel route {panel}/developer-support/speed-probe-{512k|1m|custom}.bin
+         *
+         * Edge cache (Cloudflare Cache Rule, etc.):
+         *   - Cache the default packaged URIs:
+         *       {panel}/developer-support/speed-probe-512k.bin
+         *       {panel}/developer-support/speed-probe-1m.bin
+         *     (or one rule matching .../developer-support/speed-probe-512k|1m.bin)
+         *   - If speed_probe_url or speed_probe_public_path is set, cache THAT URI instead.
+         *   - Do not cache connectivity/ping or …/speed-probe-custom.bin (no-store).
+         *   Packaged responses send Cache-Control: public, max-age=86400, immutable.
          */
         'speed_probe_enabled' => (bool) env('FILAMENT_PROJECT_PASSPORT_CONNECTIVITY_SPEED_PROBE_ENABLED', true),
 
