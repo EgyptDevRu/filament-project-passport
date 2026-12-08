@@ -88,7 +88,8 @@
     $speedProbeEnabled = $speedProbeEnabled && $speedProbeUrl !== null;
 @endphp
 
-<script>
+{{-- data-navigate-once: Livewire SPA swaps re-inject scripts; connectivity.js uses top-level const. --}}
+<script data-navigate-once>
     window.__fiPpConnectivity = {
         pingUrl: @js($pingUrl),
         speedProbeEnabled: @js($speedProbeEnabled),
@@ -109,5 +110,5 @@
     };
 </script>
 @if ($script !== false && $script !== '')
-    <script data-filament-project-passport-connectivity="1">{!! $script !!}</script>
+    <script data-navigate-once data-filament-project-passport-connectivity="1">{!! $script !!}</script>
 @endif

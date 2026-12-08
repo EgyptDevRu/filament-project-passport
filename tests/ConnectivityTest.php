@@ -239,7 +239,8 @@ it('renders connectivity script config without writing under public/', function 
         ->and($html)->toContain('speedProbeBytes: 524288')
         ->and($html)->toContain('reloadOnReconnectPathSegments')
         ->and($html)->toContain('offlineModalPathSegments')
-        ->and($html)->toContain('data-filament-project-passport-connectivity')
+        ->and($html)->toContain('data-navigate-once data-filament-project-passport-connectivity="1"')
+        ->and($html)->toContain('<script data-navigate-once>')
         ->and(is_file($publicProbe))->toBeFalse();
 });
 
