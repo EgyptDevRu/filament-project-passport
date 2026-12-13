@@ -20,8 +20,8 @@ class DocumentationPage extends Page
     protected static ?string $slug = 'developer-support/documentation';
 
     /**
-     * Menu visibility: hide only when the license is known unofficial.
-     * Cold / failed / undefined status keeps the item visible so users are not
+     * Menu visibility: hide only for a known unverified installation.
+     * Cold / failed / unknown status keeps the item visible so users are not
      * forced to open Status first. Markdown body stays gated separately.
      */
     public static function canAccess(): bool
@@ -43,7 +43,7 @@ class DocumentationPage extends Page
     }
 
     /**
-     * Official license from cache — never hits the network.
+     * Verified installation from cache — never hits the network.
      */
     public function documentationLicenseAllowsContent(): bool
     {

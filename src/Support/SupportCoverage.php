@@ -7,26 +7,28 @@ use Carbon\CarbonInterface;
 use Throwable;
 
 /**
- * Interprets warranty dates for a verified (is_official) installation.
+ * Interprets domain and warranty fields for a license payload.
  */
 final class SupportCoverage
 {
     /**
+     * Domain registration flag from the license API (`domain_verified`).
+     *
      * @param  array<string, mixed>  $license
      */
     public static function isDomainVerified(array $license): bool
     {
-        return (bool) ($license['is_official'] ?? false);
+        return (bool) ($license['domain_verified'] ?? false);
     }
 
     /**
-     * Active EgyptDev.ru support: domain verified and at least one warranty date is not expired.
+     * Active EgyptDev.ru support: installation verified and at least one warranty date is not expired.
      *
      * @param  array<string, mixed>  $license
      */
     public static function isSupportActive(array $license, ?CarbonInterface $now = null): bool
     {
-        if (! self::isDomainVerified($license)) {
+        if (! InstallationStatus::isVerified($license)) {
             return false;
         }
 
@@ -35,13 +37,13 @@ final class SupportCoverage
     }
 
     /**
-     * Domain is verified, but both warranties are missing or expired.
+     * Installation is verified, but both warranties are missing or expired.
      *
      * @param  array<string, mixed>  $license
      */
     public static function isVerifiedWithoutActiveSupport(array $license, ?CarbonInterface $now = null): bool
     {
-        return self::isDomainVerified($license) && ! self::isSupportActive($license, $now);
+        return InstallationStatus::isVerified($license) && ! self::isSupportActive($license, $now);
     }
 
     public static function isDateActive(mixed $date, ?CarbonInterface $now = null): bool

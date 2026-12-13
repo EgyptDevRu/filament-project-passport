@@ -2,8 +2,10 @@
 
 namespace EgyptDevRu\FilamentProjectPassport\Services;
 
+use EgyptDevRu\FilamentProjectPassport\Support\InstallationStatus;
 use EgyptDevRu\FilamentProjectPassport\Support\LicenseApiGateway;
 use EgyptDevRu\FilamentProjectPassport\Support\LicenseErrorCode;
+use EgyptDevRu\FilamentProjectPassport\Support\LicenseProduct;
 use EgyptDevRu\FilamentProjectPassport\Support\SignedCachePayload;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
@@ -82,9 +84,18 @@ final class LicenseApiClient
 
     /**
      * True when APP_NAME is still Laravel's default (shared Redis cache-prefix collision risk).
+     * An explicit developer_product_name / UUID developer_product_key means the install is configured.
      */
     public function usesDefaultAppName(): bool
     {
+        if (trim((string) config('app.developer_product_name', '')) !== '') {
+            return false;
+        }
+
+        if (LicenseProduct::isUuid(trim((string) config('app.developer_product_key', '')))) {
+            return false;
+        }
+
         return strcasecmp(trim((string) config('app.name', '')), 'Laravel') === 0;
     }
 
@@ -106,31 +117,31 @@ final class LicenseApiClient
     }
 
     /**
-     * Documentation is available only for a successful official license check.
+     * Documentation is available only for a verified installation (`is_official`).
      */
     public function allowsDocumentation(): bool
     {
-        return $this->isOfficial();
+        return InstallationStatus::isVerified($this->fetch());
     }
 
     /**
-     * True when cache has a successful unofficial result (hide Documentation nav).
-     * Cold cache / failed checks are NOT unofficial — nav stays visible.
+     * True when cache has a successful unverified installation (hide Documentation nav).
+     * Cold cache / failed checks are NOT unverified — nav stays visible.
      */
     public function isKnownUnofficialFromCache(): bool
     {
         $cached = $this->cachedPayload();
 
-        if ($cached === null || LicenseErrorCode::isUndefinedStatus($cached)) {
+        if ($cached === null) {
             return false;
         }
 
-        return ! $this->isOfficialPayload($cached);
+        return InstallationStatus::isUnverified($cached);
     }
 
     /**
-     * Content gate — official from cache only. Never hits the network.
-     * Cold / failed cache ⇒ false (page can still be opened; body stays locked).
+     * Content gate — verified installation from cache only. Never hits the network.
+     * Cold / failed / unknown cache ⇒ false (page can still be opened; body stays locked).
      */
     public function allowsDocumentationFromCache(): bool
     {
@@ -140,7 +151,7 @@ final class LicenseApiClient
             return false;
         }
 
-        return $this->isOfficialPayload($cached);
+        return InstallationStatus::isVerified($cached);
     }
 
     /**
@@ -190,16 +201,33 @@ final class LicenseApiClient
 
     public function forgetCache(): void
     {
-        Cache::forget($this->cacheKey($this->resolveHost()));
+        $host = $this->resolveHost();
+        $product = LicenseProduct::prepare();
+
+        Cache::forget($this->cacheKey($host, $product));
+
+        // Clear transitional empty-key cache entries from an earlier rollout
+        // (those used md5(host|product|) instead of md5(host|product)).
+        if (LicenseProduct::prepareLicenseKey() === '') {
+            Cache::forget('filament-project-passport.license.'.md5($host.'|'.$product.'|'));
+        }
     }
 
-    public function cacheKey(?string $host = null): string
+    public function cacheKey(?string $host = null, ?string $product = null): string
     {
         $host = $host !== null && $host !== ''
             ? $this->normalizeHost($host)
             : $this->resolveHost();
 
-        return 'filament-project-passport.license.'.md5($host);
+        $product ??= LicenseProduct::prepare();
+        $licenseKey = LicenseProduct::prepareLicenseKey();
+
+        // Default IP+domain installs (no UUID key): cache by host|product only.
+        if ($licenseKey === '') {
+            return 'filament-project-passport.license.'.md5($host.'|'.$product);
+        }
+
+        return 'filament-project-passport.license.'.md5($host.'|'.$product.'|'.$licenseKey);
     }
 
     public function endpoint(): string
@@ -238,17 +266,26 @@ final class LicenseApiClient
     private function requestFromApi(string $host): array
     {
         $endpoint = $this->endpoint();
+        $product = LicenseProduct::prepare();
+        $licenseKey = LicenseProduct::prepareLicenseKey();
 
         try {
+            $body = [
+                'host' => $host,
+                'domain' => $host,
+                'product' => $product,
+            ];
+
+            if ($licenseKey !== '') {
+                $body['license_key'] = $licenseKey;
+            }
+
             $response = Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
                 ->timeout(self::REQUEST_TIMEOUT_SECONDS)
                 ->withOptions($this->httpClientOptions())
                 ->asJson()
-                ->withHeaders($this->requestHeaders($host))
-                ->post($endpoint, [
-                    'host' => $host,
-                    'domain' => $host,
-                ]);
+                ->withHeaders($this->requestHeaders($host, $product, $licenseKey))
+                ->post($endpoint, $body);
 
             $status = $response->status();
             $rawBody = (string) $response->body();
@@ -405,14 +442,27 @@ final class LicenseApiClient
     /**
      * @return array<string, string>
      */
-    private function requestHeaders(string $host): array
+    private function requestHeaders(string $host, ?string $product = null, ?string $licenseKey = null): array
     {
-        return [
+        $headers = [
             'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36',
             'Accept' => 'application/json, text/plain, */*',
             'X-Application-Host' => $host,
             'X-Requested-With' => 'FilamentProjectPassport',
         ];
+
+        $product ??= LicenseProduct::prepare();
+        $licenseKey ??= LicenseProduct::prepareLicenseKey();
+
+        if ($product !== '') {
+            $headers['X-Application-Product'] = $product;
+        }
+
+        if ($licenseKey !== '') {
+            $headers['X-Application-License-Key'] = $licenseKey;
+        }
+
+        return $headers;
     }
 
     /**
@@ -498,6 +548,7 @@ final class LicenseApiClient
      * @param  array<string, mixed>  $payload
      * @return array{
      *     is_official: bool,
+     *     domain_verified: bool,
      *     developer_name: ?string,
      *     email: ?string,
      *     phone: ?string,
@@ -505,12 +556,15 @@ final class LicenseApiClient
      *     extended_support_warranty_until: ?string,
      *     client_name: ?string,
      *     project_name: ?string,
+     *     billing_term: ?string,
+     *     grant_type: ?string,
      * }
      */
     private function normalizePayload(array $payload): array
     {
         return [
             'is_official' => $this->toBool($payload['is_official'] ?? false),
+            'domain_verified' => $this->toBool($payload['domain_verified'] ?? false),
             'developer_name' => $this->nullableString($payload['developer_name'] ?? null),
             'email' => $this->nullableString($payload['email'] ?? null),
             'phone' => $this->nullableString($payload['phone'] ?? null),
@@ -518,6 +572,8 @@ final class LicenseApiClient
             'extended_support_warranty_until' => $this->nullableString($payload['extended_support_warranty_until'] ?? null),
             'client_name' => $this->nullableString($payload['client_name'] ?? null),
             'project_name' => $this->nullableString($payload['project_name'] ?? null),
+            'billing_term' => $this->nullableString($payload['billing_term'] ?? null),
+            'grant_type' => $this->nullableString($payload['grant_type'] ?? null),
         ];
     }
 
@@ -557,6 +613,7 @@ final class LicenseApiClient
     {
         return [
             'is_official' => (bool) ($result['is_official'] ?? false),
+            'domain_verified' => (bool) ($result['domain_verified'] ?? false),
             'developer_name' => $result['developer_name'] ?? null,
             'email' => $result['email'] ?? null,
             'phone' => $result['phone'] ?? null,
@@ -564,6 +621,8 @@ final class LicenseApiClient
             'extended_support_warranty_until' => $result['extended_support_warranty_until'] ?? null,
             'client_name' => $result['client_name'] ?? null,
             'project_name' => $result['project_name'] ?? null,
+            'billing_term' => $result['billing_term'] ?? null,
+            'grant_type' => $result['grant_type'] ?? null,
             'request_failed' => (bool) ($result['request_failed'] ?? false),
             'error_code' => $result['error_code'] ?? null,
             'error' => $result['error'] ?? null,
@@ -607,6 +666,7 @@ final class LicenseApiClient
     ): array {
         return [
             'is_official' => false,
+            'domain_verified' => false,
             'developer_name' => null,
             'email' => null,
             'phone' => null,
@@ -614,6 +674,8 @@ final class LicenseApiClient
             'extended_support_warranty_until' => null,
             'client_name' => null,
             'project_name' => null,
+            'billing_term' => null,
+            'grant_type' => null,
             'request_failed' => true,
             'error_code' => $errorCode,
             'error' => $error,

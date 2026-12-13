@@ -6,6 +6,8 @@
 
     $hasProjectDetails = filled($license['project_name'] ?? null)
         || filled($license['client_name'] ?? null)
+        || filled($license['billing_term'] ?? null)
+        || filled($license['grant_type'] ?? null)
         || filled($license['support_warranty_until'] ?? null)
         || filled($license['extended_support_warranty_until'] ?? null);
 
@@ -16,6 +18,10 @@
 
 <div class="fi-pp-official {{ $verifiedWithoutSupport ? 'fi-pp-official--warning' : '' }}">
     <div class="fi-pp-official__status">
+        <span class="fi-pp-badge fi-pp-badge--outline-success">
+            Installation verified
+        </span>
+
         @if ($supportActive)
             <span class="fi-pp-badge fi-pp-badge--success">
                 <x-filament::icon icon="heroicon-o-shield-check" class="h-4 w-4" />
@@ -28,9 +34,15 @@
             </span>
         @endif
 
-        <span class="fi-pp-badge fi-pp-badge--outline-success">
-            Domain is verified
-        </span>
+        @if ($this->isDomainVerified())
+            <span class="fi-pp-badge fi-pp-badge--outline-success">
+                Domain is verified
+            </span>
+        @else
+            <span class="fi-pp-badge fi-pp-badge--outline">
+                Unregistered Domain
+            </span>
+        @endif
     </div>
 
     <section class="fi-pp-status-copy">
@@ -75,6 +87,18 @@
                             <div>
                                 <dt>Client name</dt>
                                 <dd>{{ $license['client_name'] }}</dd>
+                            </div>
+                        @endif
+                        @if (filled($license['billing_term'] ?? null))
+                            <div>
+                                <dt>Billing Term</dt>
+                                <dd>{{ $license['billing_term'] }}</dd>
+                            </div>
+                        @endif
+                        @if (filled($license['grant_type'] ?? null))
+                            <div>
+                                <dt>Rights Model</dt>
+                                <dd>{{ $license['grant_type'] }}</dd>
                             </div>
                         @endif
                         @if (filled($license['support_warranty_until'] ?? null))

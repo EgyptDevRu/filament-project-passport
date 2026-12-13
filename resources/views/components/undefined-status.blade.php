@@ -15,6 +15,7 @@
 
         <div class="fi-pp-undefined__body">
             <div class="fi-pp-undefined__badges">
+                <span class="fi-pp-badge fi-pp-badge--undefined">Unknown</span>
                 <span class="fi-pp-badge fi-pp-badge--undefined">Undefined status</span>
             </div>
 

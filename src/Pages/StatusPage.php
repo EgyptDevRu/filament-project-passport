@@ -5,6 +5,7 @@ namespace EgyptDevRu\FilamentProjectPassport\Pages;
 use EgyptDevRu\FilamentProjectPassport\Pages\Concerns\InteractsWithPassportNavigation;
 use EgyptDevRu\FilamentProjectPassport\Pages\Concerns\LoadsPassportDataLazily;
 use EgyptDevRu\FilamentProjectPassport\Services\LicenseApiClient;
+use EgyptDevRu\FilamentProjectPassport\Support\InstallationStatus;
 use EgyptDevRu\FilamentProjectPassport\Support\LicenseErrorCode;
 use EgyptDevRu\FilamentProjectPassport\Support\SupportCoverage;
 use Filament\Notifications\Notification;
@@ -143,12 +144,11 @@ class StatusPage extends Page
     }
 
     /**
-     * Domain registered with EgyptDev.
+     * Installation verified (`is_official`), not domain_verified.
      */
     public function isOfficial(): bool
     {
-        return ! $this->isUndefinedStatus()
-            && SupportCoverage::isDomainVerified($this->license);
+        return InstallationStatus::isVerified($this->license);
     }
 
     public function isUndefinedStatus(): bool
@@ -156,9 +156,32 @@ class StatusPage extends Page
         return LicenseErrorCode::isUndefinedStatus($this->license);
     }
 
+    /**
+     * Domain registration flag from the license API (`domain_verified`).
+     */
     public function isDomainVerified(): bool
     {
-        return $this->isOfficial();
+        return SupportCoverage::isDomainVerified($this->license);
+    }
+
+    public function installationStatus(): string
+    {
+        return InstallationStatus::resolve($this->license);
+    }
+
+    public function isInstallationVerified(): bool
+    {
+        return InstallationStatus::isVerified($this->license);
+    }
+
+    public function isInstallationUnverified(): bool
+    {
+        return InstallationStatus::isUnverified($this->license);
+    }
+
+    public function isInstallationUnknown(): bool
+    {
+        return InstallationStatus::isUnknown($this->license);
     }
 
     public function isSupportActive(): bool

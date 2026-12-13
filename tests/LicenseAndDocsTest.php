@@ -5,8 +5,10 @@ use EgyptDevRu\FilamentProjectPassport\Pages\StatusPage;
 use EgyptDevRu\FilamentProjectPassport\Services\DocumentationScanner;
 use EgyptDevRu\FilamentProjectPassport\Services\LicenseApiClient;
 use EgyptDevRu\FilamentProjectPassport\Support\DocumentationVisibility;
+use EgyptDevRu\FilamentProjectPassport\Support\InstallationStatus;
 use EgyptDevRu\FilamentProjectPassport\Support\LicenseApiGateway;
 use EgyptDevRu\FilamentProjectPassport\Support\LicenseErrorCode;
+use EgyptDevRu\FilamentProjectPassport\Support\LicenseProduct;
 use EgyptDevRu\FilamentProjectPassport\Support\PageAuthorizer;
 use EgyptDevRu\FilamentProjectPassport\Support\SupportCoverage;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -149,10 +151,76 @@ it('normalizes license check hosts to lowercase without www', function () {
     expect($resolve->invoke($client))->toBe('example.com');
 });
 
-it('sends the normalized host to the license api', function () {
+it('builds a stable product identifier from a display name', function () {
+    $sample = 'Egypt Dev . example Test InsTallation';
+
+    expect(LicenseProduct::fromAppName($sample))->not->toBe('')
+        ->and(LicenseProduct::fromAppName($sample))->toBe(LicenseProduct::fromAppName($sample))
+        ->and(LicenseProduct::fromAppName('RSL CRM'))->not->toBe(LicenseProduct::fromAppName($sample))
+        ->and(LicenseProduct::fromAppName('   '))->toBe('');
+});
+
+it('prefers app.developer_product_name over APP_NAME when preparing the product token', function () {
+    config()->set('app.name', 'Egypt Dev . example Test InsTallation');
+    config()->set('app.developer_product_name', 'RSL CRM');
+    config()->set('app.developer_product_key', null);
+
+    $fromDeveloper = LicenseProduct::prepare();
+
+    config()->set('app.developer_product_name', '');
+
+    $fromAppName = LicenseProduct::prepare();
+
+    expect($fromDeveloper)->not->toBe('')
+        ->and($fromAppName)->not->toBe('')
+        ->and($fromDeveloper)->not->toBe($fromAppName)
+        ->and($fromDeveloper)->toBe(LicenseProduct::fromAppName('RSL CRM'))
+        ->and($fromAppName)->toBe(LicenseProduct::fromAppName('Egypt Dev . example Test InsTallation'));
+});
+
+it('builds a license key proof only when developer_product_key is a UUID', function () {
+    config()->set('app.developer_product_name', 'RSL CRM');
+    config()->set('app.developer_product_key', 'ILLEGAL_COPY');
+
+    expect(LicenseProduct::prepareLicenseKey())->toBe('');
+
+    config()->set('app.developer_product_key', '');
+    expect(LicenseProduct::prepareLicenseKey())->toBe('');
+
+    config()->set('app.developer_product_key', null);
+    expect(LicenseProduct::prepareLicenseKey())->toBe('');
+
+    $uuid = '018f2d9f-7c3a-7b1e-9c4d-1a2b3c4d5e6f';
+    config()->set('app.developer_product_key', $uuid);
+
+    $expected = hash_hmac('sha256', 'RSLCRM', strtolower($uuid));
+
+    expect(LicenseProduct::prepareLicenseKey())->toBe($expected);
+});
+
+it('keeps the host|product cache key when developer_product_key is empty', function () {
+    $client = new LicenseApiClient;
+    $cacheKey = (new ReflectionClass($client))->getMethod('cacheKey');
+    $cacheKey->setAccessible(true);
+
+    config()->set('app.developer_product_key', null);
+    config()->set('app.developer_product_name', null);
+    config()->set('app.name', 'Acme Panel');
+
+    $product = LicenseProduct::prepare();
+    $host = 'example.com';
+
+    expect($cacheKey->invoke($client, $host))
+        ->toBe('filament-project-passport.license.'.md5($host.'|'.$product))
+        ->and($cacheKey->invoke($client, $host))
+        ->not->toBe('filament-project-passport.license.'.md5($host.'|'.$product.'|'));
+});
+
+it('sends the normalized host and product token to the license api', function () {
     Http::fake([
         'en.egyptdev.ru/*' => Http::response([
             'is_official' => true,
+            'domain_verified' => true,
             'developer_name' => 'Example Agency',
             'email' => 'agency@example.com',
             'phone' => null,
@@ -163,17 +231,72 @@ it('sends the normalized host to the license api', function () {
     ]);
 
     config()->set('app.url', 'https://WWW.Example.ORG');
+    config()->set('app.name', 'Egypt Dev . example Test InsTallation');
+    config()->set('app.developer_product_name', null);
+    config()->set('app.developer_product_key', null);
+
+    $expectedProduct = LicenseProduct::prepare();
 
     app(LicenseApiClient::class)->forgetCache();
     app(LicenseApiClient::class)->fetch();
 
-    Http::assertSent(function ($request): bool {
+    Http::assertSent(function ($request) use ($expectedProduct): bool {
         $data = $request->data();
 
         return ($data['host'] ?? null) === 'example.org'
             && ($data['domain'] ?? null) === 'example.org'
-            && $request->header('X-Application-Host')[0] === 'example.org';
+            && ($data['product'] ?? null) === $expectedProduct
+            && ! array_key_exists('license_key', $data)
+            && $expectedProduct !== ''
+            && $request->header('X-Application-Host')[0] === 'example.org'
+            && $request->header('X-Application-Product')[0] === $expectedProduct;
     });
+});
+
+it('sends license_key when developer_product_key is configured', function () {
+    Http::fake([
+        'en.egyptdev.ru/*' => Http::response([
+            'is_official' => true,
+            'domain_verified' => true,
+            'project_name' => 'Example Project',
+        ], 200),
+    ]);
+
+    $uuid = '018f2d9f-7c3a-7b1e-9c4d-1a2b3c4d5e6f';
+    config()->set('app.url', 'https://app.test');
+    config()->set('app.developer_product_name', 'RSL CRM');
+    config()->set('app.developer_product_key', $uuid);
+
+    $expectedKey = LicenseProduct::prepareLicenseKey();
+
+    app(LicenseApiClient::class)->forgetCache();
+    app(LicenseApiClient::class)->fetch();
+
+    Http::assertSent(function ($request) use ($expectedKey): bool {
+        $data = $request->data();
+
+        return ($data['license_key'] ?? null) === $expectedKey
+            && $expectedKey !== ''
+            && $request->header('X-Application-License-Key')[0] === $expectedKey;
+    });
+});
+
+it('isolates license cache keys by host and product', function () {
+    $client = new LicenseApiClient;
+    $cacheKey = (new ReflectionClass($client))->getMethod('cacheKey');
+    $cacheKey->setAccessible(true);
+
+    config()->set('app.developer_product_name', null);
+    config()->set('app.developer_product_key', null);
+    config()->set('app.name', 'Acme Panel');
+    $keyA = $cacheKey->invoke($client, 'example.com');
+
+    config()->set('app.name', 'Other Panel');
+    $keyB = $cacheKey->invoke($client, 'example.com');
+
+    expect($keyA)->not->toBe($keyB)
+        ->and($cacheKey->invoke($client, 'example.com', LicenseProduct::fromAppName('Acme Panel')))
+        ->toBe($keyA);
 });
 
 it('fails gracefully when the license api is unreachable', function () {
@@ -533,7 +656,7 @@ it('shows documentation when the license is official', function () {
         ->and(DocumentationPage::canAccess())->toBeTrue();
 });
 
-it('keeps documentation available when domain is verified but warranties expired', function () {
+it('keeps documentation available when installation is verified but warranties expired', function () {
     config()->set('filament-project-passport.authorization', openAuthorizationConfig());
     config()->set('app.url', 'https://app.test');
 
@@ -543,6 +666,7 @@ it('keeps documentation available when domain is verified but warranties expired
     Http::fake([
         'en.egyptdev.ru/*' => Http::response([
             'is_official' => true,
+            'domain_verified' => true,
             'support_warranty_until' => '2020-01-01',
             'extended_support_warranty_until' => '2020-06-01',
             'project_name' => 'Example Project',
@@ -552,7 +676,9 @@ it('keeps documentation available when domain is verified but warranties expired
     $license = app(LicenseApiClient::class)->fetch();
 
     expect($license['is_official'])->toBeTrue()
+        ->and($license['domain_verified'])->toBeTrue()
         ->and($license['extended_support_warranty_until'])->toBe('2020-06-01')
+        ->and(InstallationStatus::isVerified($license))->toBeTrue()
         ->and(SupportCoverage::isSupportActive($license))->toBeFalse()
         ->and(SupportCoverage::isVerifiedWithoutActiveSupport($license))->toBeTrue()
         ->and(DocumentationPage::canAccess())->toBeTrue();
@@ -607,12 +733,100 @@ it('allows documentation content in production without the non-production overri
 it('treats extended warranty as active egyptdev support', function () {
     $license = [
         'is_official' => true,
+        'domain_verified' => true,
         'support_warranty_until' => '2020-01-01',
         'extended_support_warranty_until' => now()->addMonth()->toDateString(),
     ];
 
     expect(SupportCoverage::isSupportActive($license))->toBeTrue()
-        ->and(SupportCoverage::isDomainVerified($license))->toBeTrue();
+        ->and(SupportCoverage::isDomainVerified($license))->toBeTrue()
+        ->and(InstallationStatus::isVerified($license))->toBeTrue();
+});
+
+it('marks official licenses as installation verified even when warranties expired', function () {
+    $license = [
+        'is_official' => true,
+        'domain_verified' => false,
+        'support_warranty_until' => '2020-01-01',
+        'extended_support_warranty_until' => '2020-06-01',
+        'request_failed' => false,
+    ];
+
+    expect(InstallationStatus::resolve($license))->toBe(InstallationStatus::VERIFIED)
+        ->and(InstallationStatus::isVerified($license))->toBeTrue()
+        ->and(InstallationStatus::label($license))->toBe('Installation verified')
+        ->and(SupportCoverage::isDomainVerified($license))->toBeFalse()
+        ->and(SupportCoverage::isSupportActive($license))->toBeFalse()
+        ->and(SupportCoverage::isVerifiedWithoutActiveSupport($license))->toBeTrue();
+});
+
+it('reads domain verification from domain_verified independently of is_official', function () {
+    expect(SupportCoverage::isDomainVerified([
+        'is_official' => true,
+        'domain_verified' => true,
+    ]))->toBeTrue()
+        ->and(SupportCoverage::isDomainVerified([
+            'is_official' => true,
+            'domain_verified' => false,
+        ]))->toBeFalse()
+        ->and(SupportCoverage::isDomainVerified([
+            'is_official' => false,
+            'domain_verified' => true,
+        ]))->toBeTrue()
+        ->and(InstallationStatus::resolve([
+            'is_official' => false,
+            'domain_verified' => true,
+            'request_failed' => false,
+        ]))->toBe(InstallationStatus::UNVERIFIED);
+});
+
+it('marks unsuccessful official checks as unverified installation', function () {
+    $license = [
+        'is_official' => false,
+        'request_failed' => false,
+    ];
+
+    expect(InstallationStatus::resolve($license))->toBe(InstallationStatus::UNVERIFIED)
+        ->and(InstallationStatus::isUnverified($license))->toBeTrue()
+        ->and(InstallationStatus::label($license))->toBe('Unverified installation');
+});
+
+it('marks failed license checks as unknown installation status', function () {
+    $license = [
+        'is_official' => false,
+        'request_failed' => true,
+        'error_code' => LicenseErrorCode::HTTP_500,
+    ];
+
+    expect(InstallationStatus::resolve($license))->toBe(InstallationStatus::UNKNOWN)
+        ->and(InstallationStatus::isUnknown($license))->toBeTrue()
+        ->and(InstallationStatus::label($license))->toBe('Unknown');
+});
+
+it('resolves installation status from the cached license payload without a second API call', function () {
+    config()->set('app.url', 'https://app.test');
+
+    Http::fake([
+        'en.egyptdev.ru/*' => Http::response([
+            'is_official' => true,
+            'project_name' => 'Example Project',
+        ], 200),
+    ]);
+
+    $client = app(LicenseApiClient::class);
+
+    expect($client->isOfficial())->toBeTrue();
+
+    Http::fake([
+        'en.egyptdev.ru/*' => Http::response(['is_official' => false], 200),
+    ]);
+
+    $cached = $client->cachedPayload();
+
+    expect($cached)->not->toBeNull()
+        ->and(InstallationStatus::resolve($cached))->toBe(InstallationStatus::VERIFIED);
+
+    Http::assertNothingSent();
 });
 
 it('denies page access when restricted and user is not an admin', function () {
