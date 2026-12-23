@@ -110,6 +110,8 @@ php artisan filament-project-passport:ensure-speed-probe
 
 Host apps can listen for `fi-pp-connectivity:offline` / `fi-pp-connectivity:online` (and the compatibility alias `pwa-back-online`) on `window`. Detect a Passport build that includes connectivity with `EgyptDevRu\FilamentProjectPassport\Support\Connectivity\Connectivity::isAvailable()`.
 
+`fi-pp-connectivity-status--offline` is a stable public marker class. Passport applies it to the connectivity status chip when the panel is offline. Host applications may query it (for example `document.querySelector('.fi-pp-connectivity-status--offline')`) to detect Passport’s offline state. The class name will not be changed in compatible releases. Appearance (colors, layout, and other CSS) is not part of that contract. Other connectivity chip classes are internal unless they are listed here as stable markers.
+
 For example, to preview documentation content locally without touching the committed config:
 
 ```env
